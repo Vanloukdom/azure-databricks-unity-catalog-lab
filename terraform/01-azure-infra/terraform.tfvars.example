@@ -1,0 +1,9 @@
+# Copier ce fichier en terraform.tfvars puis l'adapter.
+# terraform.tfvars est ignoré par Git (.gitignore).
+
+subscription_id    = "00000000-0000-0000-0000-000000000000"
+project            = "dataops"
+environment        = "dev"
+location           = "francecentral"
+budget_amount      = 30
+budget_alert_email = "votre.email@example.com"

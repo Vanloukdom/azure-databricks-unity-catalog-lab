@@ -1,0 +1,11 @@
+# Copier en terraform.tfvars si vous voulez changer les valeurs par défaut.
+
+catalog_name            = "lab_dataops"
+autotermination_minutes = 15
+
+# Groupe de niveau COMPTE (créé dans https://accounts.azuredatabricks.net).
+# Laisser vide si vous n'en avez pas.
+data_engineers_group = ""
+
+# Forcer un type de VM (sinon détection automatique) :
+# node_type_id = "Standard_D4ds_v5"

@@ -1,0 +1,32 @@
+# Terraform
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# Variables locales (peuvent contenir des informations sensibles)
+*.tfvars
+!*.tfvars.example
+
+# Configuration du backend générée localement (propre à chaque compte Azure)
+backend.hcl
+
+# Le lock file EST versionné volontairement (versions de providers figées)
+# .terraform.lock.hcl
+
+# Python
+__pycache__/
+*.pyc
+
+# Divers
+.DS_Store
+.vscode/
+.idea/

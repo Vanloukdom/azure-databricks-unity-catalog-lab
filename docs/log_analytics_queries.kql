@@ -1,0 +1,36 @@
+// ============================================================
+// Requêtes KQL - Log Analytics (portail Azure > log-dataops-dev > Logs)
+// Les logs Databricks apparaissent 10 à 15 minutes après les actions.
+// ============================================================
+
+// 1. Quelles tables de logs Databricks reçoivent des données ?
+search *
+| where TimeGenerated > ago(1d)
+| where $table startswith "Databricks"
+| summarize lignes = count() by $table
+
+// 2. Activité des jobs (démarrages, succès, échecs)
+DatabricksJobs
+| where TimeGenerated > ago(1d)
+| project TimeGenerated, ActionName, Identity, RequestParams, Response
+| order by TimeGenerated desc
+
+// 3. Cycle de vie des clusters (création, démarrage, arrêt auto)
+DatabricksClusters
+| where TimeGenerated > ago(1d)
+| summarize nb = count() by ActionName
+| order by nb desc
+
+// 4. Audit Unity Catalog : qui a accédé à quoi ?
+DatabricksUnityCatalog
+| where TimeGenerated > ago(1d)
+| project TimeGenerated, ActionName, Identity, RequestParams
+| order by TimeGenerated desc
+| take 100
+
+// 5. Base d'une alerte : échecs de job sur la dernière heure
+//    (à transformer en "règle d'alerte" dans Azure Monitor)
+DatabricksJobs
+| where TimeGenerated > ago(1h)
+| where ActionName has "runFailed" or tostring(Response) has "FAILED"
+| summarize echecs = count()

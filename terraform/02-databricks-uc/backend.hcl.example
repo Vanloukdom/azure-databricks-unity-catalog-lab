@@ -1,0 +1,8 @@
+# Généré automatiquement par scripts/bootstrap-tfstate.sh (fichier backend.hcl).
+# Exemple pour une création manuelle :
+
+resource_group_name  = "rg-tfstate"
+storage_account_name = "sttfstateXXXXXXXX"
+container_name       = "tfstate"
+key                  = "02-databricks-uc.tfstate"
+use_azuread_auth     = true
