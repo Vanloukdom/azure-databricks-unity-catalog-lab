@@ -1,13 +1,16 @@
 INFRA := terraform/01-azure-infra
 UC    := terraform/02-databricks-uc
 
-.PHONY: help bootstrap fmt validate infra uc deploy run-job destroy-uc destroy-infra destroy
+.PHONY: help bootstrap oidc fmt validate infra uc deploy run-job destroy-uc destroy-infra destroy
 
 help: ## Affiche cette aide
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
 
 bootstrap: ## Étape 0 : crée le stockage du state distant + backend.hcl
 	bash scripts/bootstrap-tfstate.sh
+
+oidc: ## Crée l'identité OIDC GitHub -> Azure pour le déploiement continu
+	bash scripts/setup-github-oidc.sh
 
 fmt: ## Formate tout le code Terraform
 	terraform fmt -recursive terraform

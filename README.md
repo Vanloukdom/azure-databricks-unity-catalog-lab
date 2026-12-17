@@ -14,7 +14,8 @@ Ce lab prépare de bout en bout, **entièrement en Infrastructure as Code**, une
 - un **job planifié** qui exécute un pipeline bronze → silver → gold avec contrôles de qualité ;
 - la **supervision** (logs de diagnostic vers Log Analytics, requêtes KQL, budget avec alertes) ;
 - un **state Terraform distant** dans Azure Storage, verrouillé automatiquement ;
-- une **CI GitHub Actions** (fmt, validate, tflint, checkov).
+- une **CI GitHub Actions** (fmt, validate, tflint, checkov) ;
+- un **déploiement continu** de l'infrastructure : `plan` commenté sur chaque PR, `apply` après approbation, authentification **OIDC sans aucun secret**.
 
 L'objectif est de reproduire le quotidien d'un **ingénieur Ops / DataOps** : rendre des services data *déployables, administrables et supervisables*, puis les transmettre à l'exploitation.
 
@@ -30,6 +31,7 @@ L'objectif est de reproduire le quotidien d'un **ingénieur Ops / DataOps** : re
 6. [Vérifier la gouvernance Unity Catalog](#6-vérifier-la-gouvernance-unity-catalog)
 7. [Supervision](#7-supervision)
 8. [Intégration continue](#8-intégration-continue)
+   - [8 bis. Déploiement continu avec OIDC](#8-bis-déploiement-continu-avec-oidc)
 9. [Tout détruire](#9-tout-détruire)
 10. [Dépannage](#10-dépannage)
 11. [Correspondance AWS ↔ Azure](#11-correspondance-aws--azure)
@@ -87,7 +89,9 @@ Le déploiement se fait en **deux couches Terraform indépendantes** :
 
 ```
 .
-├── .github/workflows/terraform-ci.yml   # CI : fmt, validate, tflint, checkov
+├── .github/workflows/
+│   ├── terraform-ci.yml                 # CI : fmt, validate, tflint, checkov
+│   └── terraform-cd.yml                 # CD : plan sur PR, apply après approbation (OIDC)
 ├── .tflint.hcl
 ├── Makefile                             # Raccourcis : make bootstrap, make infra, make uc, make destroy...
 ├── docs/
@@ -96,7 +100,8 @@ Le déploiement se fait en **deux couches Terraform indépendantes** :
 ├── notebooks/
 │   └── pipeline_nyctaxi.py              # Pipeline bronze → silver → gold
 ├── scripts/
-│   └── bootstrap-tfstate.sh             # Crée le stockage du state distant + backend.hcl
+│   ├── bootstrap-tfstate.sh             # Crée le stockage du state distant + backend.hcl
+│   └── setup-github-oidc.sh             # Crée l'identité OIDC GitHub -> Azure
 └── terraform/
     ├── 01-azure-infra/
     │   ├── versions.tf                  # Providers + backend azurerm
@@ -469,7 +474,149 @@ Si un `apply` est interrompu brutalement (Ctrl+C, coupure réseau), le verrou pe
 terraform force-unlock <LOCK_ID>
 ```
 
-> **Étape suivante possible :** ajouter un job `terraform plan` authentifié par **OIDC** (fédération d'identité GitHub ↔ Entra ID, sans secret stocké), puis un `apply` soumis à approbation via un *environment* GitHub protégé.
+> La CI ne touche jamais à Azure. Le déploiement est l'affaire d'un second workflow, décrit juste après.
+
+---
+
+## 8 bis. Déploiement continu avec OIDC
+
+### Pourquoi deux workflows ?
+
+| Workflow | Rôle | Accès à Azure | Déclenchement |
+|---|---|---|---|
+| `terraform-ci.yml` | **Vérifier** le code (format, syntaxe, lint, sécurité) | Aucun | Chaque push et chaque PR |
+| `terraform-cd.yml` | **Planifier puis appliquer** les changements de la couche 01 | Oui, par OIDC | PR et merge sur `main` modifiant `terraform/01-azure-infra/` |
+
+Séparer les deux permet de valider le code de n'importe quelle branche sans jamais exposer d'accès au cloud.
+
+### Le principe d'OIDC : aucun secret stocké
+
+```mermaid
+sequenceDiagram
+    participant GH as GitHub Actions
+    participant ENTRA as Entra ID
+    participant AZ as Azure (ARM + state)
+    GH->>GH: génère un jeton OIDC signé<br/>(sujet = repo:Vanloukdom/...:pull_request)
+    GH->>ENTRA: échange le jeton OIDC
+    ENTRA->>ENTRA: vérifie l'émetteur et le sujet<br/>(identifiants fédérés)
+    ENTRA-->>GH: jeton Azure valable ~1 h
+    GH->>AZ: terraform plan / apply
+```
+
+Il n'existe **ni mot de passe ni clé** à faire tourner ou qui pourrait fuiter. Entra ID n'accepte que les jetons émis par GitHub **pour ce dépôt précis**, et seulement dans trois contextes (les « sujets ») :
+
+| Identifiant fédéré | Sujet du jeton GitHub | Utilisé par |
+|---|---|---|
+| `gh-pull-request` | `repo:Vanloukdom/azure-databricks-unity-catalog-lab:pull_request` | Job `plan` d'une PR |
+| `gh-main` | `repo:Vanloukdom/azure-databricks-unity-catalog-lab:ref:refs/heads/main` | Job `plan` après un merge |
+| `gh-env-production` | `repo:Vanloukdom/azure-databricks-unity-catalog-lab:environment:production` | Job `apply` |
+
+C'est l'équivalent exact d'un rôle IAM assumé par `AssumeRoleWithWebIdentity` sur AWS.
+
+### Le déroulement
+
+1. **Vous ouvrez une PR** qui modifie la couche 01 → le job `plan` s'exécute et **publie le plan en commentaire** de la PR.
+2. **Vous relisez le plan** dans la PR, puis vous la fusionnez.
+3. **Sur `main`**, le job `plan` recalcule le plan et le **conserve comme artefact**.
+4. Le job `apply` **attend votre approbation** (environment `production`).
+5. Après approbation, il applique **exactement le plan conservé**. Si le state a changé entre-temps, Terraform refuse (`Saved plan is stale`) : rien d'imprévu ne peut être appliqué.
+
+### Étape A — Prérequis
+
+- Le dépôt est poussé sur GitHub.
+- Le backend distant est créé (`make bootstrap`, étape 1 bis).
+- La couche 01 a été appliquée au moins une fois, ou ne l'a jamais été (les deux fonctionnent).
+- `.terraform.lock.hcl` de la couche 01 est **commité**, pour que la CI utilise exactement les mêmes versions de providers que vous :
+
+```bash
+cd terraform/01-azure-infra
+terraform providers lock -platform=linux_amd64 -platform=windows_amd64 -platform=darwin_arm64
+git add .terraform.lock.hcl && git commit -m "chore: lock file des providers"
+```
+
+- *(Recommandé)* La CLI GitHub installée et connectée : `gh auth login`. Le script configurera alors GitHub automatiquement.
+
+### Étape B — Créer l'identité OIDC
+
+Depuis la racine du dépôt, connecté avec le compte **administrateur de l'annuaire** :
+
+```bash
+az login
+BUDGET_ALERT_EMAIL="votre.email@example.com" ./scripts/setup-github-oidc.sh
+# ou : make oidc
+```
+
+Le script, **idempotent** :
+
+1. crée l'inscription d'application `gh-oidc-azure-databricks-lab` et son **service principal** ;
+2. ajoute les **trois identifiants fédérés** du tableau ci-dessus ;
+3. attribue les **rôles Azure** :
+
+| Rôle | Portée | Pourquoi |
+|---|---|---|
+| `Contributor` | Abonnement | Créer et modifier les ressources du lab |
+| `Role Based Access Control Administrator` | Abonnement | Le lab crée une attribution de rôle (Access Connector → Data Lake) |
+| `Storage Blob Data Contributor` | Compte du state | Lire et écrire le state, poser le verrou |
+
+4. si `gh` est connecté : crée les **variables du dépôt** et l'**environment `production`** avec vous comme approbateur.
+
+### Étape C — Vérifier la configuration GitHub
+
+Dans le dépôt : **Settings → Secrets and variables → Actions → onglet Variables**. Vous devez y voir :
+
+| Variable | Contenu |
+|---|---|
+| `AZURE_CLIENT_ID` | ID de l'application (client) |
+| `AZURE_TENANT_ID` | ID de l'annuaire |
+| `AZURE_SUBSCRIPTION_ID` | ID de l'abonnement |
+| `TFSTATE_RESOURCE_GROUP` | `rg-tfstate` |
+| `TFSTATE_STORAGE_ACCOUNT` | `sttfstateXXXXXXXX` |
+| `BUDGET_ALERT_EMAIL` | *(facultatif)* e-mail des alertes de budget |
+
+Ce sont des **variables**, pas des secrets : aucune n'est sensible, car sans jeton OIDC valide elles ne donnent accès à rien.
+
+Puis **Settings → Environments → production** : la case **Required reviewers** doit être cochée, avec votre compte. Si le script n'a pas pu la cocher, faites-le à la main.
+
+> Sur un **dépôt privé** avec un compte GitHub gratuit, les *required reviewers* ne sont pas disponibles. Le lab étant destiné à être public, ce n'est pas un problème.
+
+### Étape D — Tester de bout en bout
+
+```bash
+git checkout -b test/cd-tag
+```
+
+Ajoutez un tag dans `terraform/01-azure-infra/variables.tf` (variable `tags`, par exemple `cost_center = "lab"`), puis :
+
+```bash
+git commit -am "test: ajout d'un tag pour tester le CD"
+git push -u origin test/cd-tag
+gh pr create --fill          # ou créer la PR dans l'interface GitHub
+```
+
+1. Onglet **Actions** : `terraform-ci` et `terraform-cd` s'exécutent.
+2. Dans la PR : un commentaire **« Terraform plan : 01-azure-infra »** montre les ressources modifiées en place (`~ update in-place`).
+3. Fusionnez la PR → le workflow `terraform-cd` sur `main` s'arrête sur **« Waiting for review »**.
+4. Cliquez sur **Review deployments → production → Approve and deploy**.
+5. Le job `apply` applique le plan. Le tag apparaît sur les ressources dans le portail Azure.
+
+**À partir de là, la couche 01 ne se modifie plus que par pull request.** Évitez les `terraform apply` locaux sur cette couche. Le verrou du state empêche les exécutions simultanées, mais deux sources de changements rendent l'historique difficile à suivre.
+
+### Pourquoi la couche 02 n'est pas déployée par le CD
+
+Dans Unity Catalog, **le créateur d'un objet en devient le propriétaire**. Si le service principal du CD appliquait la couche 02 :
+
+- il deviendrait propriétaire du catalogue, des schémas et du storage credential ;
+- `data.databricks_current_user` désignerait le service principal et non vous : vous perdriez vos droits, le cluster `SINGLE_USER` lui serait attribué et les e-mails d'échec du job ne vous parviendraient plus.
+
+Le faire proprement demande de séparer « l'identité qui déploie » de « l'utilisateur administrateur » (variable dédiée, `run_as` sur le job, transfert de propriété). C'est une piste d'amélioration listée en section 13. Pour un lab, la couche 02 reste appliquée à la main. C'est d'ailleurs fréquent en entreprise : l'infrastructure cloud et la configuration de la plateforme data suivent souvent deux cycles de déploiement distincts.
+
+### Sécurité : ce qu'on ferait de plus en production
+
+- **Deux identités** : une pour `plan` (lecture seule + accès au state), une pour `apply` (droits d'écriture), utilisable uniquement depuis l'environment `production`.
+- **Restreindre `Role Based Access Control Administrator`** par une condition ABAC, pour qu'il ne puisse attribuer **que** `Storage Blob Data Contributor`. Sans condition, ce rôle pourrait s'attribuer `Owner`.
+- **Portée au groupe de ressources** plutôt qu'à l'abonnement, une fois le groupe créé.
+- **Protection de la branche `main`** : PR obligatoire, CI verte obligatoire avant fusion.
+- Les PR venant de *forks* ne reçoivent pas de jeton OIDC : un inconnu ne peut pas exécuter de `plan` sur votre abonnement.
 
 ---
 
@@ -513,6 +660,10 @@ az group delete --name rg-tfstate --yes
 | `Error acquiring the state lock` | Un autre `plan`/`apply` tourne, ou un verrou est resté après une interruption | Attendre la fin de l'autre exécution, sinon `terraform force-unlock <LOCK_ID>` |
 | `ScopeLocked` en supprimant `rg-tfstate` | Verrou `CanNotDelete` posé par le script | `az lock delete --name lock-tfstate --resource-group rg-tfstate` |
 | Couche 02 : `Unable to find remote state` ou sorties vides | La couche 01 n'est pas déployée, ou `tfstate.auto.tfvars` est absent | Faire l'étape 3 d'abord ; relancer le script de l'étape 1 bis |
+| CD : `AADSTS700213` ou `AADSTS70021: No matching federated identity record found` | Le sujet du jeton GitHub ne correspond à aucun identifiant fédéré (nom du dépôt, branche ou environment différent) | Vérifier `REPO` et relancer `./scripts/setup-github-oidc.sh` ; le sujet exact apparaît dans le message d'erreur |
+| CD : `AuthorizationFailed` | Rôle du service principal absent ou pas encore propagé | Relancer `./scripts/setup-github-oidc.sh`, attendre quelques minutes |
+| CD : `Saved plan is stale` | Le state a changé entre le `plan` et l'`apply` | Relancer le workflow (*Re-run all jobs*) pour recalculer le plan |
+| CD : le job `apply` ne se lance pas | Aucun changement (`exitcode` 0) ou approbation en attente | Normal si le plan est vide ; sinon, approuver dans l'onglet Actions |
 | Couche 02 : erreur d'authentification | Session Azure CLI expirée ou workspace jamais ouvert | `az login`, puis ouvrir le workspace une fois (étape 4) |
 | `PERMISSION_DENIED` à la création du storage credential ou du catalogue | Workspace non rattaché automatiquement à un metastore, ou droits insuffisants sur le metastore | Se connecter à `https://accounts.azuredatabricks.net` (le *Global Administrator* du tenant Entra ID y est admin du compte), vérifier qu'un metastore existe dans la région et qu'il est assigné au workspace, puis se donner `CREATE CATALOG`, `CREATE EXTERNAL LOCATION` et `CREATE STORAGE CREDENTIAL` |
 | External location : `Failed to access ... 403` | Attribution de rôle pas encore propagée | Attendre 2 à 5 minutes et relancer `terraform apply` |
@@ -558,7 +709,9 @@ Pour qui vient d'AWS (c'est mon cas : Glue, Athena, Lake Formation chez Safran) 
 ## 13. Pistes d'amélioration
 
 - [x] Backend Terraform distant (`azurerm`) avec verrouillage du state
-- [ ] `terraform plan` / `apply` dans GitHub Actions via OIDC, avec approbation manuelle
+- [x] `terraform plan` / `apply` dans GitHub Actions via OIDC, avec approbation manuelle (couche 01)
+- [ ] Déploiement de la couche 02 par le CD : identité de déploiement distincte de l'administrateur, `run_as` sur le job
+- [ ] Identités séparées pour `plan` et `apply`, condition ABAC sur le rôle d'administration RBAC
 - [ ] Réseau privé : VNet injection du workspace, Private Endpoints sur ADLS, pare-feu du stockage en `Deny`
 - [ ] Alerte KQL codée en Terraform (`azurerm_monitor_scheduled_query_rules_alert_v2`)
 - [ ] Remplacer le notebook par un **Databricks Asset Bundle** (`databricks.yml`) déployé en CI
