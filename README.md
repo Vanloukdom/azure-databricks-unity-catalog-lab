@@ -21,8 +21,51 @@ L'objectif est de reproduire le quotidien d'un **ingénieur Ops / DataOps** : re
 
 ---
 
+## Résultats obtenus
+
+Le lab a été déployé de bout en bout le 20/12/2026 sur un abonnement Azure. Les captures ci-dessous montrent le résultat, de l'Infrastructure as Code jusqu'aux données exploitées.
+
+### Unity Catalog déployé par Terraform
+
+La couche `02-databricks-uc` crée en un seul `terraform apply` 13 ressources : storage credential, external location, catalogue `lab_dataops`, schémas médaillon, volume, droits d'accès et job.
+
+![terraform apply de la couche 02-databricks-uc](docs/images/01-terraform-apply-unity-catalog.png)
+
+### Architecture médaillon dans Unity Catalog
+
+Le catalogue `lab_dataops` et ses schémas `bronze`, `silver` et `gold`, tous déclarés dans le code.
+
+![Catalogue lab_dataops et schémas médaillon dans Catalog Explorer](docs/images/02-catalog-explorer-medaillon.png)
+
+### Pipeline exécuté avec succès
+
+Le job `job-lab_dataops-pipeline-nyctaxi`, créé par Terraform, traite les données de bronze à gold en 52 secondes, contrôles de qualité compris. Unity Catalog trace automatiquement le lignage des tables lues et écrites.
+
+![Exécution réussie du job pipeline_medaillon](docs/images/03-job-pipeline-succeeded.png)
+
+### Données gold exploitables
+
+La table `lab_dataops.gold.daily_kpis` contient les KPI quotidiens (nombre de courses, chiffre d'affaires, distance et durée moyennes), interrogés depuis le SQL Editor avec un SQL Warehouse serverless.
+
+![Requête sur lab_dataops.gold.daily_kpis](docs/images/04-requete-gold-daily-kpis.png)
+
+### Gouvernance des accès vérifiée
+
+`SHOW GRANTS` confirme le modèle déclaré dans `grants.tf` : tous les droits pour le propriétaire sur le catalogue, et la lecture seule (`SELECT`) sur le schéma `gold` pour `account users`.
+
+![Résultat de SHOW GRANTS sur le catalogue et le schéma gold](docs/images/05-gouvernance-grants.png)
+
+### Notebook publié par Terraform
+
+Le notebook du pipeline est déployé par Terraform dans le workspace (dossier `lab-dataops/`), sans aucune copie manuelle.
+
+![Notebook du pipeline dans le workspace Databricks](docs/images/06-workspace-notebook.png)
+
+---
+
 ## Sommaire
 
+0. [Résultats obtenus](#résultats-obtenus)
 1. [Architecture](#1-architecture)
 2. [Structure du dépôt](#2-structure-du-dépôt)
 3. [Prérequis](#3-prérequis)
